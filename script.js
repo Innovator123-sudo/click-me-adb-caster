@@ -1,0 +1,461 @@
+(() => {
+  "use strict";
+
+  const stage = document.getElementById("stage");
+  const intro = document.getElementById("intro");
+  const playButton = document.getElementById("play-button");
+  const adbButton = document.getElementById("adb-button");
+  const adbButtonLabel = document.getElementById("adb-button-label");
+  const adbStatus = document.getElementById("adb-status");
+  const statusDot = document.getElementById("status-dot");
+  const previewLink = document.getElementById("preview-link");
+
+  const player = document.getElementById("player");
+  const videoFrame = document.getElementById("video-frame");
+  const video = document.getElementById("video");
+  const videoStatus = document.getElementById("video-status");
+
+  const tvScreen = document.getElementById("tv-screen");
+  const tvTitle = document.getElementById("tv-title");
+  const tvMessage = document.getElementById("tv-message");
+  const tvBack = document.getElementById("tv-back");
+  const tvPreview = document.getElementById("tv-preview");
+
+  const PHASE_LABELS = {
+    idle: "Connect to ADB",
+    connecting: "Connecting…",
+    unauthorized: "Waiting for permission…",
+    connected: "ADB connected",
+    error: "Retry connection",
+    web: "Connect to TV (ADB)",
+  };
+
+  let adbState = { phase: "idle", message: "Not connected" };
+  let pollTimer = 0;
+  let loadingTimer = 0;
+  let casting = false;
+  let playerOpen = false;
+  let autoPlayPending = true;
+  let autoConnectStarted = false;
+  let tvHideTimer = 0;
+  let apiBase = "";
+  let helperFound = false;
+  let webMode = false;
+
+  function isStaticHost() {
+    const host = window.location.hostname;
+    return window.location.protocol === "file:" || host.endsWith(".github.io");
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function tryStatusAt(base) {
+    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, 1800);
+    if (!response.ok) {
+      throw new Error("status request failed");
+    }
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+      throw new Error("non-json response");
+    }
+    const state = await response.json();
+    if (!state || typeof state.phase !== "string") {
+      throw new Error("invalid status payload");
+    }
+    return state;
+  }
+
+  async function detectHelper(includeLocalhost = false) {
+    const candidates = [""];
+    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
+      candidates.push("http://127.0.0.1:8000");
+    }
+
+    for (const base of candidates) {
+      if (base === "" && isStaticHost()) {
+        continue;
+      }
+      try {
+        const state = await tryStatusAt(base);
+        apiBase = base;
+        helperFound = true;
+        webMode = false;
+        previewLink.hidden = false;
+        return state;
+      } catch {
+        // Try next candidate
+      }
+    }
+    return null;
+  }
+
+  function enterWebMode(customMessage) {
+    window.clearTimeout(pollTimer);
+    webMode = true;
+    autoPlayPending = false;
+    adbState = {
+      phase: "web",
+      message: customMessage || "Ready — click the red button to play.",
+    };
+    statusDot.className = "status-dot is-web";
+    adbButton.disabled = false;
+    adbButton.classList.remove("is-busy");
+    adbButtonLabel.textContent = PHASE_LABELS.web;
+    adbStatus.textContent = adbState.message;
+    adbStatus.dataset.phase = "web";
+    previewLink.hidden = true;
+
+    playButton.classList.remove("is-locked");
+    playButton.setAttribute("aria-disabled", "false");
+    playButton.title = "Click to play video";
+  }
+
+  function renderStatus(state) {
+    webMode = false;
+    previewLink.hidden = false;
+    adbState = state;
+    const phase = state.phase || "idle";
+    const connected = phase === "connected";
+
+    statusDot.className = "status-dot is-" + phase;
+    adbButtonLabel.textContent = PHASE_LABELS[phase] || PHASE_LABELS.idle;
+    adbStatus.textContent = state.message || "";
+    adbStatus.dataset.phase = phase;
+
+    adbButton.disabled = phase === "connecting" || phase === "unauthorized";
+    adbButton.classList.toggle("is-busy", phase === "connecting" || phase === "unauthorized");
+
+    playButton.classList.toggle("is-locked", !connected);
+    playButton.setAttribute("aria-disabled", connected ? "false" : "true");
+    playButton.title = connected ? "Play on TV" : "Connect to ADB first";
+
+    maybeAutoPlay();
+  }
+
+  function maybeAutoPlay() {
+    if (!autoPlayPending || casting || playerOpen || webMode) {
+      return;
+    }
+    if (adbState.phase !== "connected" || tvScreen.classList.contains("is-open")) {
+      return;
+    }
+
+    autoPlayPending = false;
+    window.setTimeout(() => {
+      if (adbState.phase === "connected" && !casting && !playerOpen && !webMode) {
+        playOnTv(true);
+      }
+    }, 600);
+  }
+
+  function schedulePoll(ms) {
+    window.clearTimeout(pollTimer);
+    pollTimer = window.setTimeout(fetchStatus, ms);
+  }
+
+  async function fetchStatus() {
+    try {
+      const state = await tryStatusAt(apiBase);
+      helperFound = true;
+      renderStatus(state);
+      const fast = state.phase === "connecting" || state.phase === "unauthorized";
+      schedulePoll(fast ? 1200 : 6000);
+    } catch {
+      if (!helperFound) {
+        enterWebMode();
+        return;
+      }
+      renderStatus({
+        phase: "error",
+        message: "Helper not running. Double-click start.bat, then reload this page.",
+      });
+      schedulePoll(6000);
+    }
+  }
+
+  async function connectAdb() {
+    if (adbState.phase === "connecting" || adbState.phase === "unauthorized") {
+      return;
+    }
+
+    adbButton.disabled = true;
+    adbButtonLabel.textContent = "Connecting…";
+    adbStatus.textContent = helperFound ? "Contacting the TV…" : "Looking for local ADB helper…";
+    adbStatus.dataset.phase = "connecting";
+    statusDot.className = "status-dot is-connecting";
+
+    if (!helperFound) {
+      const detected = await detectHelper(true);
+      if (!detected) {
+        enterWebMode(
+          "Local ADB helper not detected. Run start.bat on Windows to cast to TV, or click the red button to play here."
+        );
+        return;
+      }
+      autoPlayPending = false;
+      renderStatus(detected);
+      if (detected.phase === "connected") {
+        schedulePoll(6000);
+        return;
+      }
+    }
+
+    adbStatus.textContent = "Contacting the TV…";
+
+    try {
+      const response = await fetch(`${apiBase}/api/connect`, { method: "POST" });
+      if (!response.ok) {
+        throw new Error("connect request failed");
+      }
+      const state = await response.json();
+      renderStatus(state);
+    } catch {
+      renderStatus({
+        phase: "error",
+        message: "Could not reach the local helper. Double-click start.bat, then reload.",
+      });
+    }
+
+    schedulePoll(1200);
+  }
+
+  function showTvScreen({ title, message, isError = false, isBusy = false }) {
+    if (tvHideTimer) {
+      window.clearTimeout(tvHideTimer);
+      tvHideTimer = 0;
+    }
+    tvTitle.textContent = title;
+    tvMessage.textContent = message;
+    tvScreen.classList.toggle("is-error", isError);
+    tvScreen.classList.toggle("is-busy", isBusy);
+    tvScreen.classList.add("is-open");
+    tvScreen.setAttribute("aria-hidden", "false");
+    tvBack.disabled = isBusy;
+    tvPreview.hidden = !isError;
+    if (!isBusy) {
+      window.setTimeout(() => tvBack.focus({ preventScroll: true }), 120);
+    }
+  }
+
+  function hideTvScreen() {
+    if (tvBack.disabled) {
+      return;
+    }
+    if (tvHideTimer) {
+      window.clearTimeout(tvHideTimer);
+      tvHideTimer = 0;
+    }
+    autoPlayPending = false;
+    tvScreen.classList.remove("is-open", "is-error", "is-busy");
+    tvScreen.setAttribute("aria-hidden", "true");
+    playButton.focus({ preventScroll: true });
+  }
+
+  async function playOnTv(fromAuto = false) {
+    if (casting) {
+      return;
+    }
+
+    if (webMode) {
+      openLocalPlayer();
+      return;
+    }
+
+    if (adbState.phase !== "connected") {
+      adbStatus.textContent = "Connect to ADB first, then press the red button.";
+      adbStatus.dataset.phase = "error";
+      adbButton.classList.add("needs-attention");
+      window.setTimeout(() => adbButton.classList.remove("needs-attention"), 1000);
+      return;
+    }
+
+    autoPlayPending = false;
+    casting = true;
+    showTvScreen({
+      title: "Sending video to your TV…",
+      message: "This can take a few seconds. Keep the TV on and do not close this page.",
+      isBusy: true,
+    });
+
+    try {
+      const response = await fetch(`${apiBase}/api/play`, { method: "POST" });
+      const result = await response.json();
+      if (result.ok) {
+        showTvScreen({
+          title: "Playing on TV",
+          message: result.message || "The video is playing on your TV.",
+        });
+        if (fromAuto) {
+          tvHideTimer = window.setTimeout(() => {
+            tvHideTimer = 0;
+            if (!tvBack.disabled && tvScreen.classList.contains("is-open")) {
+              hideTvScreen();
+            }
+          }, 4000);
+        }
+      } else {
+        showTvScreen({
+          title: "Couldn't play on TV",
+          message: result.message || "Unknown error.",
+          isError: true,
+        });
+      }
+    } catch {
+      showTvScreen({
+        title: "Couldn't play on TV",
+        message: "The local helper did not respond. Make sure start.bat is still running.",
+        isError: true,
+      });
+    }
+
+    casting = false;
+  }
+
+  function setVideoStatus(message) {
+    if (message) {
+      videoStatus.textContent = message;
+      videoFrame.classList.add("has-status");
+    } else {
+      videoStatus.textContent = "";
+      videoFrame.classList.remove("has-status");
+    }
+  }
+
+  function clearLoadingTimer() {
+    if (loadingTimer) {
+      window.clearTimeout(loadingTimer);
+      loadingTimer = 0;
+    }
+  }
+
+  function showVideoError() {
+    clearLoadingTimer();
+    setVideoStatus(
+      "Could not load video.mp4. Make sure the file is next to index.html and reload the page. Press Esc to go back."
+    );
+  }
+
+  function openLocalPlayer() {
+    if (playerOpen) {
+      return;
+    }
+
+    autoPlayPending = false;
+    hideTvScreen();
+    playerOpen = true;
+    stage.classList.add("is-playing");
+    player.classList.add("is-open");
+    player.setAttribute("aria-hidden", "false");
+    setVideoStatus("Loading video…");
+
+    video.src = "video.mp4";
+    video.load();
+
+    const playback = video.play();
+    if (playback) {
+      playback.catch((error) => {
+        if (error.name === "NotAllowedError") {
+          clearLoadingTimer();
+          setVideoStatus("");
+        } else if (!video.error) {
+          showVideoError();
+        }
+      });
+    }
+
+    clearLoadingTimer();
+    loadingTimer = window.setTimeout(() => {
+      if (video.readyState < 2) {
+        showVideoError();
+      }
+    }, 12000);
+
+    window.setTimeout(() => {
+      video.focus({ preventScroll: true });
+    }, 350);
+  }
+
+  function closeLocalPlayer() {
+    if (!playerOpen) {
+      return;
+    }
+
+    playerOpen = false;
+    clearLoadingTimer();
+    stage.classList.remove("is-playing");
+    player.classList.remove("is-open");
+    player.setAttribute("aria-hidden", "true");
+    setVideoStatus("");
+
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+
+    window.setTimeout(() => {
+      if (!playerOpen) {
+        (webMode ? playButton : previewLink).focus({ preventScroll: true });
+      }
+    }, 320);
+  }
+
+  playButton.addEventListener("click", () => playOnTv(false));
+  adbButton.addEventListener("click", connectAdb);
+  previewLink.addEventListener("click", openLocalPlayer);
+  tvBack.addEventListener("click", hideTvScreen);
+  tvPreview.addEventListener("click", openLocalPlayer);
+
+  video.addEventListener("playing", () => {
+    clearLoadingTimer();
+    setVideoStatus("");
+  });
+
+  video.addEventListener("canplay", () => {
+    clearLoadingTimer();
+    setVideoStatus("");
+  });
+
+  video.addEventListener("error", () => {
+    if (playerOpen) {
+      showVideoError();
+    }
+  });
+
+  player.addEventListener("click", (event) => {
+    if (event.target === player) {
+      closeLocalPlayer();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") {
+      return;
+    }
+    if (playerOpen) {
+      closeLocalPlayer();
+    } else if (tvScreen.classList.contains("is-open") && !casting) {
+      hideTvScreen();
+    }
+  });
+
+  async function bootstrap() {
+    if (isStaticHost()) {
+      enterWebMode("Ready — click the red button to play.");
+      return;
+    }
+    await fetchStatus();
+    if (!webMode && adbState.phase !== "connected" && !autoConnectStarted) {
+      autoConnectStarted = true;
+      connectAdb();
+    }
+  }
+
+  bootstrap();
+})();

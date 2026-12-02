@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="A red 3D button that plays a video on an Android TV over ADB.">
+  <title>Click Me</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23e11d2e'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="stage" id="stage">
+    <section class="intro" id="intro" aria-labelledby="click-me-label">
+      <button class="play-button is-locked" id="play-button" type="button" aria-label="Play video on TV" aria-disabled="true"></button>
+
+      <div class="intro-copy">
+        <p class="click-label" id="click-me-label">click me</p>
+
+        <div class="adb-panel">
+          <button class="adb-button" id="adb-button" type="button">
+            <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+            <span id="adb-button-label">Connect to ADB</span>
+          </button>
+          <p class="adb-status" id="adb-status" role="status" aria-live="polite" data-phase="idle">Not connected</p>
+        </div>
+
+        <button class="preview-link" id="preview-link" type="button">Play here instead</button>
+      </div>
+    </section>
+
+    <section class="player" id="player" aria-label="Video player" aria-hidden="true">
+      <div class="video-frame" id="video-frame">
+        <video id="video" controls playsinline preload="none" tabindex="0"></video>
+        <p class="video-status" id="video-status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section class="tv-screen" id="tv-screen" aria-live="polite" aria-hidden="true">
+      <div class="tv-card">
+        <div class="tv-icon" aria-hidden="true">
+          <span class="tv-play"></span>
+        </div>
+        <h1 class="tv-title" id="tv-title">Sending video to your TV…</h1>
+        <p class="tv-message" id="tv-message">Keep the TV on and make sure it is connected to ADB.</p>
+        <div class="tv-actions">
+          <button class="tv-back" id="tv-back" type="button">Back</button>
+          <button class="tv-preview" id="tv-preview" type="button" hidden>Play here instead</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <noscript>
+    <p class="noscript">This page needs JavaScript enabled.</p>
+  </noscript>
+
+  <script src="script.js"></script>
+</body>
+</html>
