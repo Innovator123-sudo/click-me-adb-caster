@@ -7,7 +7,7 @@
   <meta name="description" content="A red 3D button that plays a video on an Android TV over ADB.">
   <title>Click Me</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23e11d2e'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <main class="stage" id="stage">
@@ -23,15 +23,6 @@
             <span id="adb-button-label">Connect to ADB</span>
           </button>
           <p class="adb-status" id="adb-status" role="status" aria-live="polite" data-phase="idle">Not connected</p>
-
-          <form class="cloud-panel" id="cloud-panel" hidden>
-            <input class="cloud-input" id="cloud-target" type="text" placeholder="Public TV IP:5555 or https://...trycloudflare.com" autocomplete="off" spellcheck="false" aria-label="Public TV address or Bridge URL">
-            <div class="cloud-actions">
-              <button class="cloud-save" id="cloud-save" type="submit">Connect</button>
-              <button class="cloud-clear" id="cloud-clear" type="button">Cancel</button>
-            </div>
-            <p class="cloud-hint" id="cloud-hint">Enter a port-forwarded TV address (public IP/DDNS:5555) or a public Bridge URL. Leave blank and Connect to clear. No localhost needed.</p>
-          </form>
         </div>
 
         <button class="preview-link" id="preview-link" type="button">Play here instead</button>
@@ -64,6 +55,6 @@
     <p class="noscript">This page needs JavaScript enabled.</p>
   </noscript>
 
-  <script src="script.js?v=5"></script>
+  <script src="script.js?v=6"></script>
 </body>
 </html>

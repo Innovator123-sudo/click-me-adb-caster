@@ -9,10 +9,6 @@
   const statusDot = document.getElementById("status-dot");
   const previewLink = document.getElementById("preview-link");
 
-  const cloudPanel = document.getElementById("cloud-panel");
-  const cloudTargetInput = document.getElementById("cloud-target");
-  const cloudClearBtn = document.getElementById("cloud-clear");
-
   const player = document.getElementById("player");
   const videoFrame = document.getElementById("video-frame");
   const video = document.getElementById("video");
@@ -25,7 +21,6 @@
   const tvPreview = document.getElementById("tv-preview");
 
   const CLOUD_API_ORIGIN = "https://click-me-adb-caster.vercel.app";
-  const TARGET_STORAGE_KEY = "click_me_cloud_target";
 
   const PHASE_LABELS = {
     idle: "Connect to ADB",
@@ -44,53 +39,12 @@
   let autoPlayPending = true;
   let autoConnectStarted = false;
   let tvHideTimer = 0;
-  let apiBase = window.location.hostname.endsWith(".github.io") || window.location.protocol === "file:"
-    ? CLOUD_API_ORIGIN
-    : "";
+  const apiBase =
+    window.location.hostname.endsWith(".github.io") || window.location.protocol === "file:"
+      ? CLOUD_API_ORIGIN
+      : "";
   let helperFound = false;
   let webMode = false;
-  let cloudBackend = apiBase !== "";
-  let cloudNeedsTarget = false;
-
-  function getSavedTarget() {
-    try {
-      return (window.localStorage.getItem(TARGET_STORAGE_KEY) || "").trim();
-    } catch {
-      return "";
-    }
-  }
-
-  function setSavedTarget(value) {
-    try {
-      const trimmed = String(value || "").trim();
-      if (trimmed) {
-        window.localStorage.setItem(TARGET_STORAGE_KEY, trimmed);
-      } else {
-        window.localStorage.removeItem(TARGET_STORAGE_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }
-
-  function targetPayload() {
-    if (!cloudBackend) return {};
-    const raw = getSavedTarget();
-    if (!raw) return {};
-    if (/^https?:\/\//i.test(raw)) {
-      return { bridge: raw };
-    }
-    return { host: raw };
-  }
-
-  function buildTargetQuery() {
-    const payload = targetPayload();
-    const params = new URLSearchParams();
-    if (payload.bridge) params.set("bridge", payload.bridge);
-    if (payload.host) params.set("host", payload.host);
-    const qs = params.toString();
-    return qs ? `?${qs}` : "";
-  }
 
   async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     const controller = new AbortController();
@@ -103,8 +57,7 @@
   }
 
   async function tryStatusAt(base, timeoutMs = 8000) {
-    const qs = buildTargetQuery();
-    const response = await fetchWithTimeout(`${base}/api/status${qs}`, { cache: "no-store" }, timeoutMs);
+    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, timeoutMs);
     if (!response.ok) {
       throw new Error("status request failed");
     }
@@ -141,9 +94,6 @@
   }
 
   function renderStatus(state) {
-    cloudBackend = Boolean(state.cloud) || apiBase !== "";
-    cloudNeedsTarget = Boolean(state.needsTarget);
-
     if (state.phase === "web") {
       enterWebMode(state.message);
       return;
@@ -166,10 +116,6 @@
     playButton.classList.toggle("is-locked", !connected);
     playButton.setAttribute("aria-disabled", connected ? "false" : "true");
     playButton.title = connected ? "Play on TV" : "Connect to ADB first";
-
-    if (connected) {
-      cloudPanel.hidden = true;
-    }
 
     maybeAutoPlay();
   }
@@ -209,7 +155,7 @@
       }
     } catch {
       if (!helperFound) {
-        enterWebMode("Cloud API unavailable right now — click the red button to play here.");
+        enterWebMode("Ready — click the red button to play here.");
         return;
       }
       renderStatus({
@@ -217,15 +163,6 @@
         message: "Cloud API temporarily unreachable. Reload or retry.",
       });
       schedulePoll(6000);
-    }
-  }
-
-  function toggleCloudPanel(forceOpen) {
-    const show = typeof forceOpen === "boolean" ? forceOpen : cloudPanel.hidden;
-    cloudPanel.hidden = !show;
-    if (show) {
-      cloudTargetInput.value = getSavedTarget();
-      cloudTargetInput.focus();
     }
   }
 
@@ -237,11 +174,6 @@
       return;
     }
 
-    if (cloudBackend && cloudNeedsTarget && !getSavedTarget()) {
-      toggleCloudPanel(true);
-      return;
-    }
-
     adbButton.disabled = true;
     adbButtonLabel.textContent = "Connecting…";
     adbStatus.textContent = "Contacting the TV…";
@@ -249,14 +181,9 @@
     statusDot.className = "status-dot is-connecting";
 
     try {
-      const payload = targetPayload();
       const response = await fetchWithTimeout(
         `${apiBase}/api/connect`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
+        { method: "POST" },
         18000
       );
       if (!response.ok) {
@@ -265,18 +192,14 @@
       const state = await response.json();
       helperFound = true;
       renderStatus(state);
-      if (state.phase === "error" && state.needsTarget) {
-        toggleCloudPanel(true);
-      }
       if (state.phase !== "web") {
         schedulePoll(nextPollDelay(state.phase));
       }
     } catch {
       renderStatus({
         phase: "error",
-        message: "Could not reach the cloud TV API. Check your TV address or Bridge URL.",
+        message: "Could not reach the TV bridge right now. Try again shortly.",
       });
-      if (cloudBackend) toggleCloudPanel(true);
       schedulePoll(6000);
     }
   }
@@ -340,14 +263,9 @@
     });
 
     try {
-      const payload = targetPayload();
       const response = await fetchWithTimeout(
         `${apiBase}/api/play`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
+        { method: "POST" },
         25000
       );
       const result = await response.json();
@@ -374,7 +292,7 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: "The cloud TV API did not respond.",
+        message: "The TV bridge did not respond.",
         isError: true,
       });
     }
@@ -468,24 +386,6 @@
       }
     }, 320);
   }
-
-  cloudPanel.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const val = cloudTargetInput.value.trim();
-    setSavedTarget(val);
-    cloudNeedsTarget = !val;
-    if (!val) {
-      cloudPanel.hidden = true;
-      await fetchStatus();
-      return;
-    }
-    adbState = { phase: "idle", message: "Connecting…" };
-    await connectAdb();
-  });
-
-  cloudClearBtn.addEventListener("click", () => {
-    cloudPanel.hidden = true;
-  });
 
   playButton.addEventListener("click", () => playOnTv(false));
   adbButton.addEventListener("click", connectAdb);

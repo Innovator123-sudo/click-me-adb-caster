@@ -242,17 +242,9 @@ module.exports = async function handler(req, res) {
   const body = await readBody(req);
   const action = String(q.action || body.action || "status").toLowerCase();
 
-  const overrideBridge = String(body.bridge ?? q.bridge ?? "").trim();
-  const overrideHost = String(body.host ?? q.host ?? "").trim();
-  const overridePort = body.port ?? q.port;
-
-  let rawBridge = overrideBridge;
-  if (!rawBridge && !overrideHost) {
-    rawBridge = String(process.env.BRIDGE_URL || "").trim() || (await readEdgeBridgeUrl());
-  }
-
-  const rawHost = overrideHost || String(process.env.TV_HOST || "").trim();
-  const rawPort = overridePort ?? process.env.TV_PORT ?? 5555;
+  const rawBridge = (await readEdgeBridgeUrl()) || String(process.env.BRIDGE_URL || "").trim();
+  const rawHost = String(process.env.TV_HOST || "").trim();
+  const rawPort = process.env.TV_PORT ?? 5555;
 
   if (action === "health") {
     return sendJson(res, {
@@ -274,70 +266,45 @@ module.exports = async function handler(req, res) {
 
   if (rawBridge) {
     const bridgeOrigin = validateBridgeUrl(rawBridge);
-    if (!bridgeOrigin) {
-      return sendJson(res, {
-        phase: "error",
-        ok: false,
-        cloud: true,
-        needsTarget: true,
-        message: "Bridge URL must be a public https:// URL (not localhost or a 192.168.x.x IP).",
-      });
-    }
-    try {
-      const proxied = await proxyToBridge(bridgeOrigin, action);
-      return sendJson(res, proxied);
-    } catch (exc) {
-      if (action === "status" && !overrideBridge) {
+    if (bridgeOrigin) {
+      try {
+        const proxied = await proxyToBridge(bridgeOrigin, action);
+        return sendJson(res, proxied);
+      } catch (exc) {
+        if (action === "status") {
+          return sendJson(res, {
+            phase: "web",
+            cloud: true,
+            bridgeOffline: true,
+            message: "TV bridge offline — click the red button to play here.",
+            detail: String(exc && exc.message ? exc.message : exc),
+          });
+        }
         return sendJson(res, {
-          phase: "web",
+          phase: "error",
+          ok: false,
           cloud: true,
-          needsTarget: true,
-          bridgeOffline: true,
-          message: "TV bridge offline — click the red button to play here, or connect a TV/Bridge URL.",
+          message: "TV bridge is currently offline. Check that your PC is awake, or click Play here instead.",
           detail: String(exc && exc.message ? exc.message : exc),
         });
       }
-      return sendJson(res, {
-        phase: "error",
-        ok: false,
-        cloud: true,
-        needsTarget: true,
-        message: `Could not reach bridge ${bridgeOrigin}. Make sure your tunnel is running.`,
-        detail: String(exc && exc.message ? exc.message : exc),
-      });
     }
   }
 
   const { host, port } = parseHostPort(rawHost, rawPort);
-  if (!host) {
+  if (!host || !isValidPublicHost(host)) {
     if (action === "play") {
       return sendJson(res, {
         ok: false,
         cloud: true,
-        needsTarget: true,
-        message: "No public TV address or Bridge URL configured.",
+        message: "TV bridge is not configured yet.",
       });
     }
     return sendJson(res, {
       phase: "web",
       cloud: true,
-      needsTarget: true,
       hasKey: Boolean(process.env.ADB_KEY_B64),
-      message: "Cloud ready — click the red button to play here, or connect a public TV / Bridge URL.",
-    });
-  }
-
-  if (!isValidPublicHost(host)) {
-    const msg =
-      `${host} is a private home Wi-Fi IP — Vercel cloud cannot reach it directly without router port-forwarding (public IP/DDNS:${port}) or a public Bridge URL (https://...trycloudflare.com).`;
-    if (action === "play") {
-      return sendJson(res, { ok: false, cloud: true, needsTarget: true, message: msg });
-    }
-    return sendJson(res, {
-      phase: action === "connect" ? "error" : "web",
-      cloud: true,
-      needsTarget: true,
-      message: msg,
+      message: "Ready — click the red button to play here.",
     });
   }
 
@@ -406,9 +373,8 @@ module.exports = async function handler(req, res) {
         return sendJson(res, {
           phase: "error",
           cloud: true,
-          needsTarget: true,
           serial,
-          message: `TV not reachable at ${serial}. Verify the TV is on, network debugging is enabled, and port ${port} is forwarded.`,
+          message: `TV not reachable at ${serial}. Turn the TV on and try again.`,
           detail: `${conn.out}\n${conn.err}`.trim(),
         });
       }
@@ -435,7 +401,7 @@ module.exports = async function handler(req, res) {
         return sendJson(res, {
           ok: false,
           cloud: true,
-          message: `TV is not connected at ${serial}. Click Connect to TV (ADB) first.`,
+          message: `TV is not connected at ${serial}.`,
         });
       }
     }
