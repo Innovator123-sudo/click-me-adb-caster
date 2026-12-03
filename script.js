@@ -2,13 +2,16 @@
   "use strict";
 
   const stage = document.getElementById("stage");
-  const intro = document.getElementById("intro");
   const playButton = document.getElementById("play-button");
   const adbButton = document.getElementById("adb-button");
   const adbButtonLabel = document.getElementById("adb-button-label");
   const adbStatus = document.getElementById("adb-status");
   const statusDot = document.getElementById("status-dot");
   const previewLink = document.getElementById("preview-link");
+
+  const cloudPanel = document.getElementById("cloud-panel");
+  const cloudTargetInput = document.getElementById("cloud-target");
+  const cloudClearBtn = document.getElementById("cloud-clear");
 
   const player = document.getElementById("player");
   const videoFrame = document.getElementById("video-frame");
@@ -20,6 +23,8 @@
   const tvMessage = document.getElementById("tv-message");
   const tvBack = document.getElementById("tv-back");
   const tvPreview = document.getElementById("tv-preview");
+
+  const TARGET_STORAGE_KEY = "click_me_cloud_target";
 
   const PHASE_LABELS = {
     idle: "Connect to ADB",
@@ -41,10 +46,52 @@
   let apiBase = "";
   let helperFound = false;
   let webMode = false;
+  let cloudBackend = false;
+  let cloudNeedsTarget = false;
 
-  function isStaticHost() {
+  function isGitHubPagesHost() {
     const host = window.location.hostname;
     return window.location.protocol === "file:" || host.endsWith(".github.io");
+  }
+
+  function getSavedTarget() {
+    try {
+      return (window.localStorage.getItem(TARGET_STORAGE_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function setSavedTarget(value) {
+    try {
+      const trimmed = String(value || "").trim();
+      if (trimmed) {
+        window.localStorage.setItem(TARGET_STORAGE_KEY, trimmed);
+      } else {
+        window.localStorage.removeItem(TARGET_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function targetPayload() {
+    if (!cloudBackend) return {};
+    const raw = getSavedTarget();
+    if (!raw) return {};
+    if (/^https?:\/\//i.test(raw)) {
+      return { bridge: raw };
+    }
+    return { host: raw };
+  }
+
+  function buildTargetQuery() {
+    const payload = targetPayload();
+    const params = new URLSearchParams();
+    if (payload.bridge) params.set("bridge", payload.bridge);
+    if (payload.host) params.set("host", payload.host);
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
   }
 
   async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
@@ -58,7 +105,8 @@
   }
 
   async function tryStatusAt(base, timeoutMs = 5000) {
-    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, timeoutMs);
+    const qs = base === "" && !isGitHubPagesHost() ? buildTargetQuery() : "";
+    const response = await fetchWithTimeout(`${base}/api/status${qs}`, { cache: "no-store" }, timeoutMs);
     if (!response.ok) {
       throw new Error("status request failed");
     }
@@ -86,26 +134,26 @@
   }
 
   async function detectHelper(includeLocalhost = false, timeoutMs = 6000, checkFallbacks = false) {
-    if (!isStaticHost()) {
+    if (!isGitHubPagesHost()) {
       try {
         const state = await tryStatusAt("", timeoutMs);
         apiBase = "";
         helperFound = true;
-        webMode = false;
-        previewLink.hidden = false;
+        cloudBackend = Boolean(state.cloud);
+        cloudNeedsTarget = Boolean(state.needsTarget);
         return state;
       } catch {
-        // Fall through to loopback checks if needed
+        // Static host without /api/status
       }
     }
 
-    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
+    if (includeLocalhost && isGitHubPagesHost() && window.location.origin !== "http://127.0.0.1:8000") {
       try {
         const state = await tryStatusAt("http://127.0.0.1:8000", timeoutMs);
         apiBase = "http://127.0.0.1:8000";
         helperFound = true;
-        webMode = false;
-        previewLink.hidden = false;
+        cloudBackend = false;
+        cloudNeedsTarget = false;
         return state;
       } catch {
         // Port 8000 unreachable
@@ -119,8 +167,8 @@
         if (fallback) {
           apiBase = fallback.base;
           helperFound = true;
-          webMode = false;
-          previewLink.hidden = false;
+          cloudBackend = false;
+          cloudNeedsTarget = false;
           return fallback.state;
         }
       }
@@ -150,6 +198,14 @@
   }
 
   function renderStatus(state) {
+    cloudBackend = Boolean(state.cloud);
+    cloudNeedsTarget = Boolean(state.needsTarget);
+
+    if (state.phase === "web") {
+      enterWebMode(state.message);
+      return;
+    }
+
     webMode = false;
     previewLink.hidden = false;
     adbState = state;
@@ -167,6 +223,10 @@
     playButton.classList.toggle("is-locked", !connected);
     playButton.setAttribute("aria-disabled", connected ? "false" : "true");
     playButton.title = connected ? "Play on TV" : "Connect to ADB first";
+
+    if (connected) {
+      cloudPanel.hidden = true;
+    }
 
     maybeAutoPlay();
   }
@@ -198,10 +258,12 @@
 
   async function fetchStatus() {
     try {
-      const state = await tryStatusAt(apiBase, 4000);
+      const state = await tryStatusAt(apiBase, 6000);
       helperFound = true;
       renderStatus(state);
-      schedulePoll(nextPollDelay(state.phase));
+      if (state.phase !== "web") {
+        schedulePoll(nextPollDelay(state.phase));
+      }
     } catch {
       if (!helperFound) {
         enterWebMode();
@@ -209,9 +271,20 @@
       }
       renderStatus({
         phase: "error",
-        message: "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
+        message: cloudBackend
+          ? "Could not reach Vercel ADB API. Reload to retry."
+          : "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
       });
       schedulePoll(6000);
+    }
+  }
+
+  function toggleCloudPanel(forceOpen) {
+    const show = typeof forceOpen === "boolean" ? forceOpen : cloudPanel.hidden;
+    cloudPanel.hidden = !show;
+    if (show) {
+      cloudTargetInput.value = getSavedTarget();
+      cloudTargetInput.focus();
     }
   }
 
@@ -220,6 +293,11 @@
       if (helperFound) {
         schedulePoll(1200);
       }
+      return;
+    }
+
+    if (cloudBackend && cloudNeedsTarget && !getSavedTarget()) {
+      toggleCloudPanel(true);
       return;
     }
 
@@ -233,12 +311,18 @@
       const detected = await detectHelper(true, 10000, true);
       if (!detected) {
         enterWebMode(
-          "Local ADB helper not reached on 127.0.0.1:8000. Allow Local Network access if prompted and make sure Click Me ADB Caster is running, or click the red button to play here."
+          isGitHubPagesHost()
+            ? "Local ADB helper not reached on 127.0.0.1:8000. Allow Local Network access if prompted and make sure Click Me ADB Caster is running, or click the red button to play here."
+            : "Ready — click the red button to play here."
         );
         return;
       }
       autoPlayPending = false;
       renderStatus(detected);
+      if (detected.phase === "web") {
+        if (cloudNeedsTarget) toggleCloudPanel(true);
+        return;
+      }
       if (detected.phase === "connected" || detected.phase === "connecting" || detected.phase === "unauthorized") {
         schedulePoll(nextPollDelay(detected.phase));
         return;
@@ -248,18 +332,35 @@
     adbStatus.textContent = "Contacting the TV…";
 
     try {
-      const response = await fetch(`${apiBase}/api/connect`, { method: "POST" });
+      const payload = targetPayload();
+      const response = await fetchWithTimeout(
+        `${apiBase}/api/connect`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        15000
+      );
       if (!response.ok) {
         throw new Error("connect request failed");
       }
       const state = await response.json();
       renderStatus(state);
-      schedulePoll(nextPollDelay(state.phase));
+      if (state.phase === "error" && state.needsTarget) {
+        toggleCloudPanel(true);
+      }
+      if (state.phase !== "web") {
+        schedulePoll(nextPollDelay(state.phase));
+      }
     } catch {
       renderStatus({
         phase: "error",
-        message: "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
+        message: cloudBackend
+          ? "Could not connect through Vercel ADB API. Check your TV address or Bridge URL."
+          : "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
       });
+      if (cloudBackend) toggleCloudPanel(true);
       schedulePoll(6000);
     }
   }
@@ -323,7 +424,16 @@
     });
 
     try {
-      const response = await fetch(`${apiBase}/api/play`, { method: "POST" });
+      const payload = targetPayload();
+      const response = await fetchWithTimeout(
+        `${apiBase}/api/play`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        25000
+      );
       const result = await response.json();
       if (result.ok) {
         showTvScreen({
@@ -348,7 +458,9 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
+        message: cloudBackend
+          ? "The Vercel ADB API did not respond."
+          : "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
         isError: true,
       });
     }
@@ -443,6 +555,24 @@
     }, 320);
   }
 
+  cloudPanel.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const val = cloudTargetInput.value.trim();
+    setSavedTarget(val);
+    cloudNeedsTarget = !val;
+    if (!val) {
+      cloudPanel.hidden = true;
+      await fetchStatus();
+      return;
+    }
+    adbState = { phase: "idle", message: "Connecting…" };
+    await connectAdb();
+  });
+
+  cloudClearBtn.addEventListener("click", () => {
+    cloudPanel.hidden = true;
+  });
+
   playButton.addEventListener("click", () => playOnTv(false));
   adbButton.addEventListener("click", connectAdb);
   previewLink.addEventListener("click", openLocalPlayer);
@@ -483,9 +613,7 @@
   });
 
   async function bootstrap() {
-    if (isStaticHost()) {
-      // The hosted page drives the background helper on this PC when reachable,
-      // and otherwise unlocks the red button for direct in-browser playback.
+    if (isGitHubPagesHost()) {
       adbStatus.textContent = "Looking for the local helper…";
       adbStatus.dataset.phase = "connecting";
       const detected = await detectHelper(true, 6000, false);
@@ -501,6 +629,7 @@
       enterWebMode("Ready — click the red button to play here.");
       return;
     }
+
     await fetchStatus();
     if (!webMode && (adbState.phase === "idle" || adbState.phase === "error") && !autoConnectStarted) {
       autoConnectStarted = true;

@@ -1,0 +1,10 @@
+adb.exe
+AdbWinApi.dll
+AdbWinUsbApi.dll
+server.py
+start.bat
+install-autostart.ps1
+remove-autostart.ps1
+bits-test.txt
+__pycache__/
+*.pyc

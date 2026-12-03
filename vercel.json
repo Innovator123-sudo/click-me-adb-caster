@@ -1,0 +1,60 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/adb.js": {
+      "includeFiles": "api/bin/**",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/status",
+      "destination": "/api/adb?action=status"
+    },
+    {
+      "source": "/api/connect",
+      "destination": "/api/adb?action=connect"
+    },
+    {
+      "source": "/api/play",
+      "destination": "/api/adb?action=play"
+    },
+    {
+      "source": "/api/disconnect",
+      "destination": "/api/adb?action=disconnect"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/adb?action=health"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, must-revalidate"
+        }
+      ]
+    }
+  ]
+}

@@ -275,6 +275,73 @@ body {
   color: #b91c1c;
 }
 
+.cloud-panel {
+  display: grid;
+  gap: 8px;
+  width: min(90vw, 360px);
+  margin-top: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fafafa;
+}
+
+.cloud-panel[hidden] {
+  display: none;
+}
+
+.cloud-input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.cloud-input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.cloud-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.cloud-save,
+.cloud-clear {
+  padding: 7px 16px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cloud-save {
+  border: 0;
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.cloud-clear {
+  border: 1px solid var(--line);
+  background: #ffffff;
+  color: var(--muted);
+}
+
+.cloud-hint {
+  margin: 0;
+  color: #6b7280;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 .preview-link {
   padding: 4px;
   border: 0;
