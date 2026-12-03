@@ -100,8 +100,8 @@ listens; allow it on private networks.
 ## Troubleshooting
 
 **“TV not reachable”**
-- The TV is off, asleep, or not on the same network. The helper retries every
-  15 seconds automatically.
+- The TV is off, asleep, or not on the same network. The helper keeps
+  retrying automatically.
 - Network/ADB debugging is disabled on the TV.
 - The TV's IP changed. Check it in the TV's network settings and update
   `TV_HOST` near the top of `server.py`.

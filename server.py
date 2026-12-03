@@ -90,23 +90,25 @@ def prepare_adb_key() -> None:
     A backup in LOCALAPPDATA keeps the identity even if the profile key is
     removed.
     """
-    backup = DATA_DIR / "adbkey"
     try:
         ADB_HOME.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         log(f"could not create {ADB_HOME}: {exc}")
         return
 
-    try:
-        if ADB_KEY.exists() and not backup.exists():
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ADB_KEY, backup)
-            log("saved a backup of the ADB key")
-        elif backup.exists() and not ADB_KEY.exists():
-            shutil.copy2(backup, ADB_KEY)
-            log("restored the ADB key from the backup")
-    except OSError as exc:
-        log(f"could not prepare the ADB key backup: {exc}")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("adbkey", "adbkey.pub"):
+        source = ADB_HOME / name
+        backup = DATA_DIR / name
+        try:
+            if source.exists() and not backup.exists():
+                shutil.copy2(source, backup)
+                log(f"saved a backup of {name}")
+            elif backup.exists() and not source.exists():
+                shutil.copy2(backup, source)
+                log(f"restored {name} from the backup")
+        except OSError as exc:
+            log(f"could not prepare the {name} backup: {exc}")
 
     if ADB_KEY.exists():
         log(f"ADB key ready: {ADB_KEY}")
@@ -471,7 +473,11 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ClickMe/1.0"
 
     def log_message(self, fmt, *args):
-        log(fmt % args)
+        message = fmt % args
+        # The page polls /api/status; logging every poll would bury real events.
+        if "/api/status" in message or "/health" in message:
+            return
+        log(message)
 
     def _json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -568,6 +574,8 @@ class Handler(BaseHTTPRequestHandler):
             self._video()
         elif path == "/api/status":
             self._json(get_state())
+        elif path == "/health":
+            self._json({"ok": True})
         elif path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
