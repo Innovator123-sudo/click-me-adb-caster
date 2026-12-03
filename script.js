@@ -24,6 +24,7 @@
   const tvBack = document.getElementById("tv-back");
   const tvPreview = document.getElementById("tv-preview");
 
+  const CLOUD_API_ORIGIN = "https://click-me-adb-caster.vercel.app";
   const TARGET_STORAGE_KEY = "click_me_cloud_target";
 
   const PHASE_LABELS = {
@@ -43,16 +44,13 @@
   let autoPlayPending = true;
   let autoConnectStarted = false;
   let tvHideTimer = 0;
-  let apiBase = "";
+  let apiBase = window.location.hostname.endsWith(".github.io") || window.location.protocol === "file:"
+    ? CLOUD_API_ORIGIN
+    : "";
   let helperFound = false;
   let webMode = false;
-  let cloudBackend = false;
+  let cloudBackend = apiBase !== "";
   let cloudNeedsTarget = false;
-
-  function isGitHubPagesHost() {
-    const host = window.location.hostname;
-    return window.location.protocol === "file:" || host.endsWith(".github.io");
-  }
 
   function getSavedTarget() {
     try {
@@ -94,7 +92,7 @@
     return qs ? `?${qs}` : "";
   }
 
-  async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -104,8 +102,8 @@
     }
   }
 
-  async function tryStatusAt(base, timeoutMs = 5000) {
-    const qs = base === "" && !isGitHubPagesHost() ? buildTargetQuery() : "";
+  async function tryStatusAt(base, timeoutMs = 8000) {
+    const qs = buildTargetQuery();
     const response = await fetchWithTimeout(`${base}/api/status${qs}`, { cache: "no-store" }, timeoutMs);
     if (!response.ok) {
       throw new Error("status request failed");
@@ -119,61 +117,6 @@
       throw new Error("invalid status payload");
     }
     return state;
-  }
-
-  async function findFirstReachable(bases, timeoutMs) {
-    const results = await Promise.allSettled(
-      bases.map((base) => tryStatusAt(base, timeoutMs).then((state) => ({ base, state })))
-    );
-    for (const res of results) {
-      if (res.status === "fulfilled") {
-        return res.value;
-      }
-    }
-    return null;
-  }
-
-  async function detectHelper(includeLocalhost = false, timeoutMs = 6000, checkFallbacks = false) {
-    if (!isGitHubPagesHost()) {
-      try {
-        const state = await tryStatusAt("", timeoutMs);
-        apiBase = "";
-        helperFound = true;
-        cloudBackend = Boolean(state.cloud);
-        cloudNeedsTarget = Boolean(state.needsTarget);
-        return state;
-      } catch {
-        // Static host without /api/status
-      }
-    }
-
-    if (includeLocalhost && isGitHubPagesHost() && window.location.origin !== "http://127.0.0.1:8000") {
-      try {
-        const state = await tryStatusAt("http://127.0.0.1:8000", timeoutMs);
-        apiBase = "http://127.0.0.1:8000";
-        helperFound = true;
-        cloudBackend = false;
-        cloudNeedsTarget = false;
-        return state;
-      } catch {
-        // Port 8000 unreachable
-      }
-
-      if (checkFallbacks) {
-        const fallback = await findFirstReachable(
-          ["http://127.0.0.1:8001", "http://127.0.0.1:8002"],
-          2500
-        );
-        if (fallback) {
-          apiBase = fallback.base;
-          helperFound = true;
-          cloudBackend = false;
-          cloudNeedsTarget = false;
-          return fallback.state;
-        }
-      }
-    }
-    return null;
   }
 
   function enterWebMode(customMessage) {
@@ -198,7 +141,7 @@
   }
 
   function renderStatus(state) {
-    cloudBackend = Boolean(state.cloud);
+    cloudBackend = Boolean(state.cloud) || apiBase !== "";
     cloudNeedsTarget = Boolean(state.needsTarget);
 
     if (state.phase === "web") {
@@ -258,7 +201,7 @@
 
   async function fetchStatus() {
     try {
-      const state = await tryStatusAt(apiBase, 6000);
+      const state = await tryStatusAt(apiBase, 8000);
       helperFound = true;
       renderStatus(state);
       if (state.phase !== "web") {
@@ -266,14 +209,12 @@
       }
     } catch {
       if (!helperFound) {
-        enterWebMode();
+        enterWebMode("Cloud API unavailable right now — click the red button to play here.");
         return;
       }
       renderStatus({
         phase: "error",
-        message: cloudBackend
-          ? "Could not reach Vercel ADB API. Reload to retry."
-          : "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
+        message: "Cloud API temporarily unreachable. Reload or retry.",
       });
       schedulePoll(6000);
     }
@@ -303,33 +244,9 @@
 
     adbButton.disabled = true;
     adbButtonLabel.textContent = "Connecting…";
-    adbStatus.textContent = helperFound ? "Contacting the TV…" : "Looking for local ADB helper…";
+    adbStatus.textContent = "Contacting the TV…";
     adbStatus.dataset.phase = "connecting";
     statusDot.className = "status-dot is-connecting";
-
-    if (!helperFound) {
-      const detected = await detectHelper(true, 10000, true);
-      if (!detected) {
-        enterWebMode(
-          isGitHubPagesHost()
-            ? "Local ADB helper not reached on 127.0.0.1:8000. Allow Local Network access if prompted and make sure Click Me ADB Caster is running, or click the red button to play here."
-            : "Ready — click the red button to play here."
-        );
-        return;
-      }
-      autoPlayPending = false;
-      renderStatus(detected);
-      if (detected.phase === "web") {
-        if (cloudNeedsTarget) toggleCloudPanel(true);
-        return;
-      }
-      if (detected.phase === "connected" || detected.phase === "connecting" || detected.phase === "unauthorized") {
-        schedulePoll(nextPollDelay(detected.phase));
-        return;
-      }
-    }
-
-    adbStatus.textContent = "Contacting the TV…";
 
     try {
       const payload = targetPayload();
@@ -340,12 +257,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         },
-        15000
+        18000
       );
       if (!response.ok) {
         throw new Error("connect request failed");
       }
       const state = await response.json();
+      helperFound = true;
       renderStatus(state);
       if (state.phase === "error" && state.needsTarget) {
         toggleCloudPanel(true);
@@ -356,9 +274,7 @@
     } catch {
       renderStatus({
         phase: "error",
-        message: cloudBackend
-          ? "Could not connect through Vercel ADB API. Check your TV address or Bridge URL."
-          : "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
+        message: "Could not reach the cloud TV API. Check your TV address or Bridge URL.",
       });
       if (cloudBackend) toggleCloudPanel(true);
       schedulePoll(6000);
@@ -458,9 +374,7 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: cloudBackend
-          ? "The Vercel ADB API did not respond."
-          : "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
+        message: "The cloud TV API did not respond.",
         isError: true,
       });
     }
@@ -613,23 +527,6 @@
   });
 
   async function bootstrap() {
-    if (isGitHubPagesHost()) {
-      adbStatus.textContent = "Looking for the local helper…";
-      adbStatus.dataset.phase = "connecting";
-      const detected = await detectHelper(true, 6000, false);
-      if (detected) {
-        renderStatus(detected);
-        schedulePoll(nextPollDelay(detected.phase));
-        if ((detected.phase === "idle" || detected.phase === "error") && !autoConnectStarted) {
-          autoConnectStarted = true;
-          connectAdb();
-        }
-        return;
-      }
-      enterWebMode("Ready — click the red button to play here.");
-      return;
-    }
-
     await fetchStatus();
     if (!webMode && (adbState.phase === "idle" || adbState.phase === "error") && !autoConnectStarted) {
       autoConnectStarted = true;

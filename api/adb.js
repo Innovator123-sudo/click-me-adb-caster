@@ -103,6 +103,8 @@ function parseHostPort(rawHost, rawPort) {
   if (ipv6Match) {
     host = ipv6Match[1];
     port = Number(ipv6Match[2]) || port;
+  } else if (/^\[([^\]]+)\]$/.test(cleaned)) {
+    host = cleaned.slice(1, -1);
   } else if (!cleaned.includes("::") && /^([^:]+):(\d+)$/.test(cleaned)) {
     const idx = cleaned.lastIndexOf(":");
     host = cleaned.slice(0, idx);
@@ -111,6 +113,10 @@ function parseHostPort(rawHost, rawPort) {
 
   port = Math.max(1, Math.min(65535, Math.floor(port) || 5555));
   return { host, port };
+}
+
+function formatSerial(host, port) {
+  return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
 async function readBody(req) {
@@ -174,6 +180,26 @@ function validateBridgeUrl(raw) {
   return parsed.origin;
 }
 
+async function readEdgeBridgeUrl() {
+  const conn = String(process.env.EDGE_CONFIG || "").trim();
+  if (!conn) return "";
+  try {
+    const parsed = new URL(conn);
+    const token = parsed.searchParams.get("token") || "";
+    const base = `${parsed.origin}${parsed.pathname.replace(/\/$/, "")}`;
+    const itemUrl = `${base}/item/bridgeUrl${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+    const resp = await fetch(itemUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!resp.ok) return "";
+    const val = await resp.json();
+    return typeof val === "string" ? val.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 async function proxyToBridge(bridgeOrigin, action) {
   const map = {
     status: { path: "/api/status", method: "GET" },
@@ -188,6 +214,9 @@ async function proxyToBridge(bridgeOrigin, action) {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(18000),
   });
+  if (!resp.ok) {
+    throw new Error(`Bridge returned HTTP ${resp.status}`);
+  }
   const data = await resp.json();
   if (data && typeof data === "object") {
     return { ...data, cloud: true, bridge: true };
@@ -213,9 +242,17 @@ module.exports = async function handler(req, res) {
   const body = await readBody(req);
   const action = String(q.action || body.action || "status").toLowerCase();
 
-  const rawBridge = String(body.bridge ?? q.bridge ?? process.env.BRIDGE_URL ?? "").trim();
-  const rawHost = String(body.host ?? q.host ?? process.env.TV_HOST ?? "").trim();
-  const rawPort = body.port ?? q.port ?? process.env.TV_PORT ?? 5555;
+  const overrideBridge = String(body.bridge ?? q.bridge ?? "").trim();
+  const overrideHost = String(body.host ?? q.host ?? "").trim();
+  const overridePort = body.port ?? q.port;
+
+  let rawBridge = overrideBridge;
+  if (!rawBridge && !overrideHost) {
+    rawBridge = String(process.env.BRIDGE_URL || "").trim() || (await readEdgeBridgeUrl());
+  }
+
+  const rawHost = overrideHost || String(process.env.TV_HOST || "").trim();
+  const rawPort = overridePort ?? process.env.TV_PORT ?? 5555;
 
   if (action === "health") {
     return sendJson(res, {
@@ -250,13 +287,22 @@ module.exports = async function handler(req, res) {
       const proxied = await proxyToBridge(bridgeOrigin, action);
       return sendJson(res, proxied);
     } catch (exc) {
-      const msg = `Could not reach bridge ${bridgeOrigin}. Make sure your tunnel is running.`;
+      if (action === "status" && !overrideBridge) {
+        return sendJson(res, {
+          phase: "web",
+          cloud: true,
+          needsTarget: true,
+          bridgeOffline: true,
+          message: "TV bridge offline — click the red button to play here, or connect a TV/Bridge URL.",
+          detail: String(exc && exc.message ? exc.message : exc),
+        });
+      }
       return sendJson(res, {
         phase: "error",
         ok: false,
         cloud: true,
         needsTarget: true,
-        message: msg,
+        message: `Could not reach bridge ${bridgeOrigin}. Make sure your tunnel is running.`,
         detail: String(exc && exc.message ? exc.message : exc),
       });
     }
@@ -295,7 +341,7 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  const serial = `${host}:${port}`;
+  const serial = formatSerial(host, port);
 
   if (action === "disconnect") {
     await runAdb(["disconnect", serial], 5000);
