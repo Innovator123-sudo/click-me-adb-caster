@@ -47,7 +47,7 @@
     return window.location.protocol === "file:" || host.endsWith(".github.io");
   }
 
-  async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -57,8 +57,8 @@
     }
   }
 
-  async function tryStatusAt(base) {
-    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, 1800);
+  async function tryStatusAt(base, timeoutMs = 5000) {
+    const response = await fetchWithTimeout(`${base}/api/status`, { cache: "no-store" }, timeoutMs);
     if (!response.ok) {
       throw new Error("status request failed");
     }
@@ -73,25 +73,56 @@
     return state;
   }
 
-  async function detectHelper(includeLocalhost = false) {
-    const candidates = [""];
-    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
-      candidates.push("http://127.0.0.1:8000");
-    }
-
-    for (const base of candidates) {
-      if (base === "" && isStaticHost()) {
-        continue;
+  async function findFirstReachable(bases, timeoutMs) {
+    const results = await Promise.allSettled(
+      bases.map((base) => tryStatusAt(base, timeoutMs).then((state) => ({ base, state })))
+    );
+    for (const res of results) {
+      if (res.status === "fulfilled") {
+        return res.value;
       }
+    }
+    return null;
+  }
+
+  async function detectHelper(includeLocalhost = false, timeoutMs = 6000, checkFallbacks = false) {
+    if (!isStaticHost()) {
       try {
-        const state = await tryStatusAt(base);
-        apiBase = base;
+        const state = await tryStatusAt("", timeoutMs);
+        apiBase = "";
         helperFound = true;
         webMode = false;
         previewLink.hidden = false;
         return state;
       } catch {
-        // Try next candidate
+        // Fall through to loopback checks if needed
+      }
+    }
+
+    if (includeLocalhost && window.location.origin !== "http://127.0.0.1:8000") {
+      try {
+        const state = await tryStatusAt("http://127.0.0.1:8000", timeoutMs);
+        apiBase = "http://127.0.0.1:8000";
+        helperFound = true;
+        webMode = false;
+        previewLink.hidden = false;
+        return state;
+      } catch {
+        // Port 8000 unreachable
+      }
+
+      if (checkFallbacks) {
+        const fallback = await findFirstReachable(
+          ["http://127.0.0.1:8001", "http://127.0.0.1:8002"],
+          2500
+        );
+        if (fallback) {
+          apiBase = fallback.base;
+          helperFound = true;
+          webMode = false;
+          previewLink.hidden = false;
+          return fallback.state;
+        }
       }
     }
     return null;
@@ -103,7 +134,7 @@
     autoPlayPending = false;
     adbState = {
       phase: "web",
-      message: customMessage || "Ready — click the red button to play.",
+      message: customMessage || "Ready — click the red button to play here.",
     };
     statusDot.className = "status-dot is-web";
     adbButton.disabled = false;
@@ -161,13 +192,16 @@
     pollTimer = window.setTimeout(fetchStatus, ms);
   }
 
+  function nextPollDelay(phase) {
+    return phase === "connecting" || phase === "unauthorized" ? 1200 : 6000;
+  }
+
   async function fetchStatus() {
     try {
-      const state = await tryStatusAt(apiBase);
+      const state = await tryStatusAt(apiBase, 4000);
       helperFound = true;
       renderStatus(state);
-      const fast = state.phase === "connecting" || state.phase === "unauthorized";
-      schedulePoll(fast ? 1200 : 6000);
+      schedulePoll(nextPollDelay(state.phase));
     } catch {
       if (!helperFound) {
         enterWebMode();
@@ -183,6 +217,9 @@
 
   async function connectAdb() {
     if (adbState.phase === "connecting" || adbState.phase === "unauthorized") {
+      if (helperFound) {
+        schedulePoll(1200);
+      }
       return;
     }
 
@@ -193,17 +230,17 @@
     statusDot.className = "status-dot is-connecting";
 
     if (!helperFound) {
-      const detected = await detectHelper(true);
+      const detected = await detectHelper(true, 10000, true);
       if (!detected) {
         enterWebMode(
-          "Local ADB helper not detected. Start Click Me ADB Caster on this PC to cast, or click the red button to play here."
+          "Local ADB helper not reached on 127.0.0.1:8000. Allow Local Network access if prompted and make sure Click Me ADB Caster is running, or click the red button to play here."
         );
         return;
       }
       autoPlayPending = false;
       renderStatus(detected);
-      if (detected.phase === "connected") {
-        schedulePoll(6000);
+      if (detected.phase === "connected" || detected.phase === "connecting" || detected.phase === "unauthorized") {
+        schedulePoll(nextPollDelay(detected.phase));
         return;
       }
     }
@@ -217,14 +254,14 @@
       }
       const state = await response.json();
       renderStatus(state);
+      schedulePoll(nextPollDelay(state.phase));
     } catch {
       renderStatus({
         phase: "error",
         message: "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
       });
+      schedulePoll(6000);
     }
-
-    schedulePoll(1200);
   }
 
   function showTvScreen({ title, message, isError = false, isBusy = false }) {
@@ -447,14 +484,15 @@
 
   async function bootstrap() {
     if (isStaticHost()) {
-      // The hosted page can still drive the helper installed on this PC.
-      // Probe it first; if it is not there, fall back to browser playback.
+      // The hosted page drives the background helper on this PC when reachable,
+      // and otherwise unlocks the red button for direct in-browser playback.
       adbStatus.textContent = "Looking for the local helper…";
       adbStatus.dataset.phase = "connecting";
-      const detected = await detectHelper(true);
+      const detected = await detectHelper(true, 6000, false);
       if (detected) {
         renderStatus(detected);
-        if (detected.phase !== "connected" && !autoConnectStarted) {
+        schedulePoll(nextPollDelay(detected.phase));
+        if ((detected.phase === "idle" || detected.phase === "error") && !autoConnectStarted) {
           autoConnectStarted = true;
           connectAdb();
         }
@@ -464,7 +502,7 @@
       return;
     }
     await fetchStatus();
-    if (!webMode && adbState.phase !== "connected" && !autoConnectStarted) {
+    if (!webMode && (adbState.phase === "idle" || adbState.phase === "error") && !autoConnectStarted) {
       autoConnectStarted = true;
       connectAdb();
     }

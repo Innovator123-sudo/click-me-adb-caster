@@ -635,9 +635,10 @@ def main() -> int:
 
     log("starting Click Me helper")
 
+    prepare_adb_key()
     if ADB.exists():
         run_adb(["start-server"], timeout=20)
-    prepare_adb_key()
+        prepare_adb_key()
 
     if helper_already_running():
         log("helper is already running on port 8000")
