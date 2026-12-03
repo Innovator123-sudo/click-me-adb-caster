@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +21,13 @@ from urllib.parse import urlparse
 BASE = Path(__file__).resolve().parent
 ADB = BASE / "adb.exe"
 VIDEO = BASE / "video.mp4"
+
+# The helper keeps its log and key backup outside the app folder because that
+# folder can be protected by Windows Controlled Folder Access.
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClickMeAdb"
+LOG_FILE = DATA_DIR / "server.log"
+ADB_HOME = Path(os.environ.get("USERPROFILE") or Path.home()) / ".android"
+ADB_KEY = ADB_HOME / "adbkey"
 
 # Change these if your TV uses a different address or port.
 TV_HOST = "192.168.1.72"
@@ -32,6 +41,7 @@ SERVER_PORT = DEFAULT_PORT
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 state_lock = threading.Lock()
+connect_lock = threading.Lock()
 state = {
     "phase": "idle",
     "message": "Not connected",
@@ -43,7 +53,65 @@ state = {
 
 
 def log(message: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+    """Write to server.log and to the console when one is attached.
+
+    The helper normally runs through pythonw.exe (no console window), so the
+    console write must be optional.
+    """
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        if sys.stdout is not None:
+            print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def say(message: str = "") -> None:
+    """Print only when a console exists (python.exe, not pythonw.exe)."""
+    try:
+        if sys.stdout is not None:
+            print(message, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def prepare_adb_key() -> None:
+    """Keep one stable ADB RSA key so the TV asks for permission only once.
+
+    adb generates ``%USERPROFILE%\\.android\\adbkey`` the first time it runs
+    and the TV remembers the matching public key after you allow it. Reusing
+    that same private key on every launch is what makes auto-connect silent.
+    A backup in LOCALAPPDATA keeps the identity even if the profile key is
+    removed.
+    """
+    backup = DATA_DIR / "adbkey"
+    try:
+        ADB_HOME.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        log(f"could not create {ADB_HOME}: {exc}")
+        return
+
+    try:
+        if ADB_KEY.exists() and not backup.exists():
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ADB_KEY, backup)
+            log("saved a backup of the ADB key")
+        elif backup.exists() and not ADB_KEY.exists():
+            shutil.copy2(backup, ADB_KEY)
+            log("restored the ADB key from the backup")
+    except OSError as exc:
+        log(f"could not prepare the ADB key backup: {exc}")
+
+    if ADB_KEY.exists():
+        log(f"ADB key ready: {ADB_KEY}")
+    else:
+        log("ADB key not created yet; adb start-server will generate it")
 
 
 def lan_ip() -> str | None:
@@ -94,6 +162,16 @@ def device_state(output: str, serial: str):
 
 
 def do_connect() -> None:
+    """Run one connection attempt, never two at the same time."""
+    if not connect_lock.acquire(blocking=False):
+        return
+    try:
+        _connect_once()
+    finally:
+        connect_lock.release()
+
+
+def _connect_once() -> None:
     if not ADB.exists():
         set_state(
             phase="error",
@@ -136,7 +214,7 @@ def do_connect() -> None:
         # debugging request. Keep polling until the device becomes authorized.
         set_state(
             phase="unauthorized",
-            message="Allow the debugging request on your TV.",
+            message="Allow the debugging request on your TV (tick 'Always allow').",
             detail=text,
         )
     elif "failed" in low or "cannot" in low or "unable" in low:
@@ -160,7 +238,7 @@ def do_connect() -> None:
             return
         set_state(
             phase="error",
-            message="TV not reachable. Turn the TV on and enable network debugging.",
+            message="TV not reachable. Turn it on and enable network debugging. Retrying automatically…",
             detail=text,
         )
         return
@@ -188,7 +266,7 @@ def do_connect() -> None:
         if current == "unauthorized":
             set_state(
                 phase="unauthorized",
-                message="Allow the debugging request on your TV.",
+                message="Allow the debugging request on your TV (tick 'Always allow').",
                 detail=line,
             )
         elif current == "offline":
@@ -210,7 +288,7 @@ def do_connect() -> None:
 
     set_state(
         phase="error",
-        message="Timed out waiting for the TV. Check the TV and try again.",
+        message="Timed out waiting for the TV. Retrying automatically…",
         detail=text,
     )
 
@@ -227,6 +305,28 @@ def start_connect() -> dict:
         )
     threading.Thread(target=do_connect, daemon=True).start()
     return get_state()
+
+
+def auto_connect_loop() -> None:
+    """Connect at startup and keep reconnecting when the TV comes back.
+
+    This is what removes the need to press anything: the helper owns the ADB
+    session, and the page only has to read /api/status.
+    """
+    time.sleep(1.0)
+    while True:
+        if get_state()["phase"] not in ("connecting", "unauthorized"):
+            try:
+                do_connect()
+            except Exception as exc:  # keep the helper alive no matter what
+                log(f"auto-connect failed: {exc!r}")
+                set_state(
+                    phase="error",
+                    message="ADB helper error. Retrying automatically…",
+                    detail=str(exc),
+                )
+        delay = 45 if get_state()["phase"] == "connected" else 15
+        time.sleep(delay)
 
 
 def disconnect() -> dict:
@@ -371,8 +471,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ClickMe/1.0"
 
     def log_message(self, fmt, *args):
-        sys.stdout.write(f"[{self.log_date_time_string()}] {fmt % args}\n")
-        sys.stdout.flush()
+        log(fmt % args)
 
     def _json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -505,18 +604,48 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def helper_already_running(port: int = DEFAULT_PORT) -> bool:
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/status", timeout=1.5
+        ) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return isinstance(data, dict) and "phase" in data
+    except Exception:
+        return False
+
+
 def main() -> int:
     global SERVER_PORT
 
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 2_000_000:
+            LOG_FILE.replace(LOG_FILE.with_name("server.log.old"))
+    except OSError:
+        pass
+
+    log("starting Click Me helper")
+
+    if ADB.exists():
+        run_adb(["start-server"], timeout=20)
+    prepare_adb_key()
+
+    if helper_already_running():
+        log("helper is already running on port 8000")
+        if "--no-browser" not in sys.argv:
+            webbrowser.open(f"http://127.0.0.1:{DEFAULT_PORT}/")
+        return 0
+
     if not ADB.exists():
-        print("WARNING: adb.exe is missing from this folder.")
+        log("WARNING: adb.exe is missing from this folder.")
     else:
-        code, out, err = run_adb(["version"], timeout=10)
-        if code == 0 and out:
-            print(f"ADB: {out.splitlines()[0]}")
+        code, vout, verr = run_adb(["version"], timeout=10)
+        if code == 0 and vout:
+            log(f"ADB: {vout.splitlines()[0]}")
 
     if not VIDEO.exists():
-        print("WARNING: video.mp4 is missing from this folder.")
+        log("WARNING: video.mp4 is missing from this folder.")
 
     server = None
     for candidate in range(DEFAULT_PORT, DEFAULT_PORT + 20):
@@ -528,28 +657,32 @@ def main() -> int:
             continue
 
     if server is None:
-        print("Could not find a free port.")
+        log("Could not find a free port.")
         return 1
 
     local_url = f"http://127.0.0.1:{SERVER_PORT}/"
     ip = lan_ip()
     lan_url = f"http://{ip}:{SERVER_PORT}/" if ip else None
 
-    print("=" * 58)
-    print("  Click Me - ADB video caster")
-    print(f"  Local: {local_url}")
+    say("=" * 58)
+    say("  Click Me - ADB video caster")
+    say(f"  Local: {local_url}")
     if lan_url:
-        print(f"  LAN:   {lan_url}")
-    print(f"  TV:    {SERIAL}")
-    print("  Keep this window open. Press Ctrl+C to stop.")
-    print("=" * 58)
+        say(f"  LAN:   {lan_url}")
+    say(f"  TV:    {SERIAL}")
+    say("  Running in the background. Press Ctrl+C to stop.")
+    say("=" * 58)
+    log(f"listening on {local_url}")
 
-    threading.Timer(1.0, lambda: webbrowser.open(local_url)).start()
+    threading.Thread(target=auto_connect_loop, daemon=True).start()
+
+    if "--no-browser" not in sys.argv:
+        threading.Timer(1.0, lambda: webbrowser.open(local_url)).start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping…")
+        say("\nStopping…")
     finally:
         server.server_close()
     return 0

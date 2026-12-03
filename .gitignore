@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+adbkey
+adbkey.pub
+server.log
+server.log.old

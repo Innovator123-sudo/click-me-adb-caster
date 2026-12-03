@@ -175,7 +175,7 @@
       }
       renderStatus({
         phase: "error",
-        message: "Helper not running. Double-click start.bat, then reload this page.",
+        message: "Helper not running. Start Click Me ADB Caster from the Start menu, then reload.",
       });
       schedulePoll(6000);
     }
@@ -196,7 +196,7 @@
       const detected = await detectHelper(true);
       if (!detected) {
         enterWebMode(
-          "Local ADB helper not detected. Run start.bat on Windows to cast to TV, or click the red button to play here."
+          "Local ADB helper not detected. Start Click Me ADB Caster on this PC to cast, or click the red button to play here."
         );
         return;
       }
@@ -220,7 +220,7 @@
     } catch {
       renderStatus({
         phase: "error",
-        message: "Could not reach the local helper. Double-click start.bat, then reload.",
+        message: "Could not reach the local helper. Start Click Me ADB Caster, then reload.",
       });
     }
 
@@ -311,7 +311,7 @@
     } catch {
       showTvScreen({
         title: "Couldn't play on TV",
-        message: "The local helper did not respond. Make sure start.bat is still running.",
+        message: "The local helper did not respond. Make sure Click Me ADB Caster is running on this PC.",
         isError: true,
       });
     }
@@ -447,7 +447,20 @@
 
   async function bootstrap() {
     if (isStaticHost()) {
-      enterWebMode("Ready — click the red button to play.");
+      // The hosted page can still drive the helper installed on this PC.
+      // Probe it first; if it is not there, fall back to browser playback.
+      adbStatus.textContent = "Looking for the local helper…";
+      adbStatus.dataset.phase = "connecting";
+      const detected = await detectHelper(true);
+      if (detected) {
+        renderStatus(detected);
+        if (detected.phase !== "connected" && !autoConnectStarted) {
+          autoConnectStarted = true;
+          connectAdb();
+        }
+        return;
+      }
+      enterWebMode("Ready — click the red button to play here.");
       return;
     }
     await fetchStatus();
